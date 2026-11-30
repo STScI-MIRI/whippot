@@ -6,6 +6,7 @@ Webb's Helpful Ideal-coordinate Predictor for Positions, Offsets, and Traces!
 
 Author: Jonathan Aguilar (jaguilar@stsci.edu)
 
+
 ## Overview
 
 WHIPPOT helps you visualize how your observations will appear on a given JWST
@@ -22,6 +23,11 @@ telescope on the sky. This is useful in a number of cases:
 - placing a target in one observation at the position of a target in another to
 create a PSF reference for subtraction,
 - and more!
+
+## Disclaimer
+
+WHIPPOT is provided as-is and supported on a best-effort basis, and is not guaranteed to be error-free. If you do happen to find bugs, and even better if you happen to fix them, please submit bug reports and pull requests through the Github interface. Thank you in advance!
+
 
 ## Setup
 
