@@ -2,7 +2,8 @@
 Define matplotlib patches to represent stuff in the optical path for different apertures
 
 This file contains a dictionary indexed by the SIAF aperture name, where the
-entry is a matplotlib patch showing various features of the field of view.
+entry is function that a matplotlib patch showing various features of the field of view.
+The function takes the aperture object
 
 """
 import numpy as np
@@ -11,21 +12,42 @@ from pysiaf import Siaf
 
 from whippot import aperture_mask_functions as amf
 
+# use this function to generate the mask
+
+mask_kwargs = {'fc': 'grey'}
+
+def mask_maker(mask_func, aper):
+    def func():
+        return mask_func(aper, kwargs=mask_kwargs)
+    return func
 
 # Format: {aperture_name: mask}
 list_of_masks = {}
 
 
 # MIRI coronagraphs
-list_of_masks['mirim_coronlyot'] = amf.miri_lyot_mask(Siaf("miri")["MIRIM_CORONLYOT"], kwargs={'fc': 'grey'})
-list_of_masks['mirim_coron1065'] = amf.miri_4qpm_mask(Siaf("miri")["MIRIM_CORON1065"], kwargs={'fc': 'grey'})
-list_of_masks['mirim_coron1140'] = amf.miri_4qpm_mask(Siaf("miri")["MIRIM_CORON1140"], kwargs={'fc': 'grey'})
-list_of_masks['mirim_coron1550'] = amf.miri_4qpm_mask(Siaf("miri")["MIRIM_CORON1550"], kwargs={'fc': 'grey'})
-list_of_masks['mirim_masklyot'] = list_of_masks['mirim_coronlyot']
-list_of_masks['mirim_mask1065'] = list_of_masks['mirim_coron1065']
-list_of_masks['mirim_mask1140'] = list_of_masks['mirim_coron1140']
-list_of_masks['mirim_mask1550'] = list_of_masks['mirim_coron1550']
-list_of_masks['mirim_fulllyot'] = list_of_masks['mirim_coronlyot']
-list_of_masks['mirim_full1065'] = list_of_masks['mirim_coron1065']
-list_of_masks['mirim_full1140'] = list_of_masks['mirim_coron1140']
-list_of_masks['mirim_full1550'] = list_of_masks['mirim_coron1550']
+# use the CORON apertures for all masks
+list_of_masks['MIRIM_CORONLYOT'] = mask_maker(amf.miri_lyot_mask, Siaf("MIRI")['MIRIM_CORONLYOT'])
+list_of_masks['MIRIM_MASKLYOT'] = list_of_masks['MIRIM_CORONLYOT']
+list_of_masks['MIRIM_FULLLYOT'] = list_of_masks['MIRIM_CORONLYOT']
+list_of_masks['MIRIM_CORON1065'] = mask_maker(amf.miri_4qpm_mask, Siaf("MIRI")['MIRIM_CORON1065'])
+list_of_masks['MIRIM_MASK1065'] = list_of_masks['MIRIM_CORON1065']
+list_of_masks['MIRIM_FULL1065'] = list_of_masks['MIRIM_CORON1065']
+list_of_masks['MIRIM_CORON1140'] = mask_maker(amf.miri_4qpm_mask, Siaf("MIRI")['MIRIM_CORON1140'])
+list_of_masks['MIRIM_MASK1140'] = list_of_masks['MIRIM_CORON1140']
+list_of_masks['MIRIM_FULL1140'] = list_of_masks['MIRIM_CORON1140']
+list_of_masks['MIRIM_CORON1550'] = mask_maker(amf.miri_4qpm_mask, Siaf("MIRI")['MIRIM_CORON1550'])
+list_of_masks['MIRIM_MASK1550'] = list_of_masks['MIRIM_CORON1550']
+list_of_masks['MIRIM_FULL1550'] = list_of_masks['MIRIM_CORON1550']
+
+# NIRCam coronagraphs
+list_of_masks['NRCA2_MASK210R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCA2_MASK210R'])
+list_of_masks['NRCA5_MASK335R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCA5_MASK335R'])
+list_of_masks['NRCA5_MASK430R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCA5_MASK430R'])
+list_of_masks['NRCA4_MASKSWB'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCA4_MASKSWB'])
+list_of_masks['NRCA5_MASKLWB'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCA5_MASKLWB'])
+list_of_masks['NRCB1_MASK210R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCB1_MASK210R'])
+list_of_masks['NRCB5_MASK335R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCB5_MASK335R'])
+list_of_masks['NRCB5_MASK430R'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCB5_MASK430R'])
+list_of_masks['NRCB3_MASKSWB'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCB3_MASKSWB'])
+list_of_masks['NRCB5_MASKLWB'] = mask_maker(amf.nrc_coron_mask, Siaf("NIRcam")['NRCB5_MASKLWB'])

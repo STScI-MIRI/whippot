@@ -1,17 +1,23 @@
+from pathlib import Path
+
+import ipywidgets as widgets
+from ipywidgets import Layout
+
 import numpy as np
 
 import matplotlib as mpl
 from matplotlib import pyplot as plt
-import matplotlib.ticker as ticker
-from matplotlib.patches import Polygon
 
 from astropy.coordinates import SkyCoord
 from astropy import units
+from astropy.io import fits
+from astropy.time import Time
 
 import pysiaf
 from pysiaf import Siaf
 
-import ipywidgets as widgets
+from whippot import whippot_plots
+from whippot import list_of_masks as lom
 
 #------------------------------------------------------#
 #----------------- Offset Computation -----------------#
@@ -28,11 +34,18 @@ class ComputePositions():
         Can initialize from a dictionary containing the entries (e.g.):
         initial_values={
           'instr': 'MIRI',
-          'sci_aper': 'MIRIM_MASK1550',
+          'sci_aper': 'MIRIM_CORON1550',
           'pa': 180.,
-          'acq_ra' = 90., 'acq_dec' = 90.,
-          'sci_ra' = 91., 'sci_dec' = 89.,
-          'other_stars' = '',
+          'acq_label': 'ACQ',
+          'acq_ra' : 90., 'acq_dec' : 90.,
+          'sci_label': 'SCI',
+          'sci_ra' : 91., 'sci_dec' : 89.,
+          'other_stars' : '',
+          'filter_apertures' : True,
+          'show_diffraction_spikes': False,
+          'diff_spike_len': 4.,
+          'final_idl_x': 0.0,
+          'final_idl_y': 0.0,
         }
         """
         self._initial_values = initial_values
@@ -40,28 +53,71 @@ class ComputePositions():
         # if no acq star coordinates are given, copy the sci star
         self._initial_values['acq_ra'] = initial_values.get("acq_ra", initial_values.get("sci_ra", 0))
         self._initial_values['acq_dec'] = initial_values.get("acq_dec", initial_values.get("sci_dec", 0))
-        self.parameter_values = {k: v for k, v in initial_values.items()}
+        self.parameter_values = self.get_default_parameters()
+        self.parameter_values.update(self._initial_values)
+        self.instr = None
+        self.aperture = None
+        # are we doing TA on the same star or a different star?
+        self._SELF_TA = True
+
+        # these will store the final positions
+        self.offset_to_sci = (0, 0)
+        self.idl_coords_after_ta = {}
+        self.idl_coords_after_slew = {}
+
+        # make the UI
         self.ui = self._make_ui()
-        # if an initial dictionary is provided, run the computations.
+
+        # finally, if an initial dictionary is provided, run the computations.
         if initial_values != {}:
-            self._compute_offsets()
+            self.compute_positions()
 
-    def _update_apers(self, *args, initial_values={}):
-        self._acq_apers = [i for i in Siaf(self._instr_picker.value).apernames if '_TA' in i]
-        self._sci_apers = [i for i in Siaf(self._instr_picker.value).apernames]# if '_TA' not in i]
-        self._acq_aper_picker.options = self._acq_apers
+        return
+
+    def get_default_parameters(self) -> dict:
+        defaults = {
+          'instr': 'MIRI',
+          'sci_aper': 'MIRIM_CORON1550',
+          'pa': 0.,
+          'acq_label': 'ACQ',
+          'acq_ra' : 0., 'acq_dec' : 0.,
+          'sci_label': 'SCI',
+          'sci_ra' : 0., 'sci_dec' : 0.,
+          'other_stars' : '',
+          'filter_apertures' : True,
+          'show_diffraction_spikes' : False,
+          'diff_spike_len': 4., 
+          'final_idl_x': 0.0,
+          'final_idl_y': 0.0,
+        }
+        return defaults
+
+    # use these functions to filter the list of aperture options
+    def _apply_aperture_filter(self, aperture_list : list) -> list:
+        """apply this filter before the ROI check"""
+        return aperture_list
+    def _filter_aperture_options(self) -> list[str]:
+        # get all available apertures and names
+        apertures = Siaf(self._instr_picker.value).apertures
+        apernames = [name.upper() for name, aper in apertures.items()]
+        # filter the names
+        if self._filter_apertures_chkbx.value:
+            apernames = self._apply_aperture_filter(apernames)
+        return apernames
+
+
+    def _update_aperture_options(self, *args) -> None:
+        self._sci_apers = self._filter_aperture_options()
         self._sci_aper_picker.options = self._sci_apers
+        curr_aper = self.parameter_values['sci_aper'].upper()
+        if curr_aper in self._sci_apers:
+            self._sci_aper_picker.value = curr_aper
+        else:
+            self._sci_aper_picker.value = self._sci_apers[0]
+        return
 
-        try:
-            self._acq_aper_picker.value = initial_values.get('acq_aper', self._acq_apers[0]).upper()
-        except IndexError:
-            pass
-        try:
-            self._sci_aper_picker.value = initial_values.get('sci_aper', self._sci_apers[0]).upper()
-        except IndexError:
-            pass
-
-    def _update_parameter_dict(self):
+    def _update_parameter_dict(self, *args) -> None:
+        # read in the GUI fields to the parameter dictionary
         self.parameter_values['instr'] = self._instr_picker.value
         self.parameter_values['sci_aper'] = self._sci_aper_picker.value
         self.parameter_values['pa'] = self._PA_setter.value
@@ -72,7 +128,48 @@ class ComputePositions():
         self.parameter_values['sci_ra'] = self._sci_pos_widget.children[1].children[0].value
         self.parameter_values['sci_dec'] = self._sci_pos_widget.children[1].children[1].value
         self.parameter_values['other_stars'] = self._other_stars_widget.value
+        self.parameter_values['filter_apertures'] = self._filter_apertures_chkbx.value
+        self.parameter_values['show_diffraction_spikes'] = self._show_spikes_chkbx.value
+        self.parameter_values['diff_spike_len'] = self._diff_spike_len_setter.value
 
+        # update various object attributes from the parameter dictionary
+        self.instr = Siaf(self.parameter_values['instr'])
+        self.aperture = self.instr[self.parameter_values['sci_aper']]
+        # set the self-ta flag
+        acq_ra, acq_dec = self.parameter_values['acq_ra'], self.parameter_values['acq_dec'] 
+        sci_ra, sci_dec = self.parameter_values['sci_ra'], self.parameter_values['sci_dec'] 
+        if (acq_ra == sci_ra) and (acq_dec == sci_dec):
+            self._SELF_TA = True
+        else:
+            self._SELF_TA = False
+        return
+
+    def _update_widgets_from_parameters(self) -> None:
+        self._instr_picker.value = self.parameter_values['instr']
+        self._sci_aper_picker.value = self.parameter_values['sci_aper']
+        self._PA_setter.value = self.parameter_values['pa']
+        self._slew_to_this_idl.children[1].children[0].value = self.parameter_values['final_idl_x']
+        self._slew_to_this_idl.children[1].children[1].value = self.parameter_values['final_idl_y']
+        self._acq_pos_widget.children[1].children[0].value = self.parameter_values['acq_ra']
+        self._acq_pos_widget.children[1].children[1].value = self.parameter_values['acq_dec']
+        self._sci_pos_widget.children[1].children[0].value = self.parameter_values['sci_ra']
+        self._sci_pos_widget.children[1].children[1].value = self.parameter_values['sci_dec']
+        self._other_stars_widget.value = self.parameter_values['other_stars']
+        self._filter_apertures_chkbx.value = self.parameter_values['filter_apertures']
+        self._show_spikes_chkbx.value = self.parameter_values['show_diffraction_spikes']
+        self._diff_spike_len_setter.value = self.parameter_values['diff_spike_len']
+
+        # update various object attributes from the parameter dictionary
+        self.instr = Siaf(self.parameter_values['instr'])
+        self.aperture = self.instr[self.parameter_values['sci_aper']]
+        # set the self-ta flag
+        acq_ra, acq_dec = self.parameter_values['acq_ra'], self.parameter_values['acq_dec'] 
+        sci_ra, sci_dec = self.parameter_values['sci_ra'], self.parameter_values['sci_dec'] 
+        if (acq_ra == sci_ra) and (acq_dec == sci_dec):
+            self._SELF_TA = True
+        else:
+            self._SELF_TA = False
+        return
 
     def get_aper(self):
         if hasattr(self, "aperture"):
@@ -84,7 +181,7 @@ class ComputePositions():
     def _make_starpos_widget(self, title, initial_ra=0., initial_dec=0.):
         """Make a widget for getting a star's RA and Dec"""
         star_widget = widgets.VBox([
-            widgets.Label(value=title),
+            widgets.Label(value=title, layout = Layout(display='flex', justify_content='center')),
             widgets.VBox([
                 widgets.FloatText(value=initial_ra, description='RA [deg]', disabled=False),
                 widgets.FloatText(value=initial_dec, description='Dec [deg]', disabled=False)
@@ -95,7 +192,7 @@ class ComputePositions():
     def _make_final_idl_widget(self, title, initial_x=0., initial_y=0.):
         """Make a widget for getting a star's RA and Dec"""
         star_widget = widgets.VBox([
-            widgets.Label(value=title),
+            widgets.Label(value=title, layout = Layout(display='flex', justify_content='center')),
             widgets.VBox([
                 widgets.FloatText(value=initial_x, description='Final IDL X', disabled=False),
                 widgets.FloatText(value=initial_y, description='Final IDL Y', disabled=False)
@@ -107,8 +204,8 @@ class ComputePositions():
     def _parse_other_stars(self) -> list:
         """Parse the entries in the other_stars_widget and return a list"""
         other_stars = []
-        if self._other_stars_widget.value != '':
-            stars = self._other_stars_widget.value.strip().split("\n")
+        if self.parameter_values['other_stars'] != '':
+            stars = self.parameter_values['other_stars'].strip().split("\n")
             stars = [dict(zip(['label', 'position'], i.split(":"))) for i in stars]
             for star in stars:
                 position = SkyCoord(
@@ -126,17 +223,51 @@ class ComputePositions():
         instruments = instruments_jwst if observatory=='JWST' else instruments_hst
         self._instr_picker = widgets.Dropdown(
             options = instruments,
-            value = initial_values.get('instr', instruments[0]).upper(),
+            value = widget_values.get('instr', instruments[0]).upper(),
             description='Instrument'
         )
-        self._instr_picker.observe(self._update_apers)
-        # set self.acq_apers and self.sci_apers
-        self._acq_aper_picker = widgets.Dropdown(description='ACQ aperture')
-        self._sci_aper_picker = widgets.Dropdown(description='SCI aperture')
-        self._update_apers(initial_values=initial_values)
+        # run update_apers when instr_picker changes
+        self._instr_picker.observe(self._update_aperture_options, names=['value'])
+        # set self.sci_apers
+        self._sci_aper_picker = widgets.Dropdown(description='Aperture')
+        self._filter_apertures_chkbx = widgets.Checkbox(
+            value = widget_values.get('filter_apertures', True),
+            description='Filter aperture list',
+            disabled=False,
+            indent=False
+        )
+        self._filter_apertures_chkbx.observe(self._update_aperture_options, names=['value'])
+        # initialize the apers
+        self._update_aperture_options()
+        # to show or not to show the full aperture list
+
+
+        self._show_spikes_chkbx = widgets.Checkbox(
+            value = widget_values.get('show_diffraction_spikes', False),
+            # description='Show diffraction spikes',
+            disabled=False,
+            indent=False
+        )
+        self._show_spikes_chkbx.observe(
+            lambda _: self.parameter_values.update({
+                'show_diffraction_spikes': self._show_spikes_chkbx.value,
+            }),
+            names=['value'],
+        )
+        self._diff_spike_len_setter = widgets.FloatText(
+            value=widget_values.get("diff_spike_len", 4.),
+            description='Spike length [arcsec]',
+            style={'description_width': 'initial'}
+        )
+        self._diff_spike_len_setter.observe(
+            lambda _: self.parameter_values.update({'diff_spike_len': self._diff_spike_len_setter.value}),
+            names=['value'],
+        )
+
+
         # Position Angle
         self._PA_setter = widgets.BoundedFloatText(
-            value=initial_values.get("pa", 0),
+            value=widget_values.get("pa", 0),
             min=0.,
             max=360.,
             step=0.1,
@@ -145,66 +276,86 @@ class ComputePositions():
         )
         self._slew_to_this_idl = self._make_final_idl_widget(
             "Slew to this IDL",
-            initial_x = initial_values.get("final_idl_x", 0.),
-            initial_y = initial_values.get("final_idl_y", 0.),
+            initial_x = widget_values.get("final_idl_x", 0.),
+            initial_y = widget_values.get("final_idl_y", 0.),
         )
         # star positions
         self._acq_pos_widget = self._make_starpos_widget(
             "ACQ target position",
-            initial_ra = initial_values.get("acq_ra", 0.),
-            initial_dec = initial_values.get("acq_dec", 0.),
+            initial_ra = widget_values.get("acq_ra", 0.),
+            initial_dec = widget_values.get("acq_dec", 0.),
         )
         self._sci_pos_widget = self._make_starpos_widget(
             "SCI target position",
-            initial_ra = initial_values.get("sci_ra", 0.),
-            initial_dec = initial_values.get("sci_dec", 0.)
+            initial_ra = widget_values.get("sci_ra", 0.),
+            initial_dec = widget_values.get("sci_dec", 0.)
         )
         self._other_stars_widget = widgets.Textarea(
-            value=initial_values.get("other_stars", '').strip(),
+            value=widget_values.get("other_stars", '').strip(),
             placeholder='label : (ra.deg, dec.deg)',
             description='Other stars: ',
             disabled=False,
         )
 
-        self._compute_offsets_button = widgets.Button(
-            description='Compute offset',
+        self._compute_positions_button = widgets.Button(
+            description='Compute positions',
             disabled=False,
             button_style='success'
         )
-        self._compute_offsets_button.on_click(self._compute_offsets)
+        self._compute_positions_button.on_click(self.compute_positions)
         self._plot_scene_button = widgets.Button(
             description = 'Plot scenes',
             disabled=False,
             button_style = 'info'
         )
-        self._plot_scene_button.on_click(self._plot_scene)
+        self._plot_scene_button.on_click(self.plot_scene)
 
         self._output_offset = widgets.Output()
         self._output_before = widgets.Output()
         self._output_after = widgets.Output()
+        # self._interactive_output = widgets.interactive_output(
+        #     # lambda pa: print(pa),
+        #     self._format_offsets,
+        #     {'cp': self._PA_setter}
+        # )
+
 
     def _make_ui(self):
         self._make_widgets(self._initial_values, observatory=self.observatory)
         grid = widgets.GridspecLayout(
-            n_rows=9, n_columns=3,
+            n_rows=11, n_columns=3,
             style=dict(background='white')
         )
         grid[0, :] = widgets.Label(
             value="IDL Coordinate and Offset TA Calculator".upper(),
-            layout = widgets.Layout(display='flex', justify_content='center'),
+            layout = Layout(display='flex', justify_content='center'),
         )
-        grid[1, 0] = self._instr_picker
+        # grid[1, 0] = self._instr_picker
+        grid[1, 0] = widgets.HBox([self._instr_picker, self._filter_apertures_chkbx])
         grid[2, 0] = self._sci_aper_picker
         grid[4, 0] = self._PA_setter
-        grid[5:8, 0] = self._slew_to_this_idl
-
+        grid[5, 0] = widgets.Label(value='Plot options', layout = Layout(display='flex', justify_content='center'),)
+        # toggles
+        grid[6:10, 0] = widgets.VBox(
+            [
+                widgets.HBox(
+                    [widgets.Label("Show diffraction spikes", style={'description_width': 'initial'}), self._show_spikes_chkbx],
+                    layout=Layout(justify_content='flex-start')
+                ),
+                self._diff_spike_len_setter
+            ],
+            layout=Layout(justify_content='flex-start'),
+        )
+        # position column
         grid[1:4, 1] = self._acq_pos_widget
         grid[4:7, 1] = self._sci_pos_widget
+        grid[7:10, 1] = self._slew_to_this_idl
 
+        # other stars text entry
         grid[1:-1, 2] = self._other_stars_widget
 
         # place the buttons at the bottom of the central column
-        grid[-1, 1] = widgets.HBox([self._compute_offsets_button, self._plot_scene_button])
+        grid[-1, 1] = widgets.HBox([self._compute_positions_button, self._plot_scene_button])
         output_grid = widgets.GridspecLayout(
             n_rows=1, n_columns=3,
         )
@@ -213,72 +364,142 @@ class ComputePositions():
         output_grid[0, 2] = self._output_after
         ui = widgets.VBox([
             grid, output_grid
-            # widgets.HBox([, self.output_before, self.output_after]),
         ])
         return ui
 
-    def _plot_scene(self, *args) -> mpl.figure.Figure:
-        fig, axes = plt.subplots(nrows=2, ncols=2, figsize=(10, 10), layout='constrained')
-        fig = plot_aper_idl(
-            self.get_aper(),
-            self.idl_coords_after_ta,
-            ax = axes[0, 0],
-            title='Before slew (IDL)',
+    def plot_scene(self, *args, frame='idl') -> mpl.figure.Figure:
+        """
+        Plot the detector- and sky-oriented scenes with the footprint of the selected aperture
+
+        Parameters
+        ----------
+        *args is a dummy argument used to make the function compatible with ipywidgets calls
+        """
+        nrows = 1 if self._SELF_TA else 2
+        ncols = 2
+        fig, axes = plt.subplots(
+            nrows=nrows,
+			ncols=ncols,
+			figsize=(5*ncols, 5*nrows),
+			layout='constrained',
+			squeeze=False
+        )
+
+        aper = self.get_aper()
+
+        fig.suptitle(aper.AperName + "\n" + f"PA: {self.parameter_values['pa']} deg")
+
+        # the function to generate mask patches
+        # default is a function that returns None
+        def nonefunc(): return None
+        mask_func = lom.list_of_masks.get(aper.AperName.upper(), nonefunc)
+
+        show_spikes = self.parameter_values['show_diffraction_spikes']
+        i = 0
+        if not self._SELF_TA:
+            fig = whippot_plots.plot_aper_to_frame(
+                self.aperture,
+                self.idl_coords_after_ta,
+                frame_from='idl',
+                frame_to=frame,
+                ax = axes[i, 0],
+                title='Detector-oriented view\n(ACQ star centered)',
+                show_legend = False,
+                idl_mask=mask_func(),
+                show_diffraction_spikes=show_spikes,
+                spike_length=self.parameter_values['diff_spike_len']
+            )
+            fig = whippot_plots.plot_aper_to_frame(
+                self.aperture,
+                self.idl_coords_after_ta,
+                frame_from='idl',
+                frame_to='sky',
+                ax = axes[i, 1],
+                title='Sky-oriented view\n(ACQ star centered)',
+                show_legend = False,
+                idl_mask=mask_func(),
+                show_diffraction_spikes=show_spikes,
+                spike_length=self.parameter_values['diff_spike_len']
+            )
+            i += 1
+        fig = whippot_plots.plot_aper_to_frame(
+            self.aperture,
+            self.idl_coords_after_slew,
+            frame_from='idl',
+            frame_to=frame,
+            ax = axes[i, 0],
+            title='Detector-oriented view',
             show_legend = True,
+            idl_mask=mask_func(),
+            show_diffraction_spikes=show_spikes,
+            spike_length=self.parameter_values['diff_spike_len']
+        )
+        fig = whippot_plots.plot_aper_to_frame(
+            self.aperture,
+            self.idl_coords_after_slew,
+            frame_from='idl',
+            frame_to='sky',
+            ax = axes[i, 1],
+            title='Sky-oriented view',
+            show_legend = False,
+            idl_mask=mask_func(),
+            show_diffraction_spikes=show_spikes,
+            spike_length=self.parameter_values['diff_spike_len']
         )
 
-        fig = plot_aper_idl(
-            self.get_aper(),
-            self.idl_coords_after_slew,
-            ax = axes[0, 1],
-            title='After slew (IDL)',
-            show_legend = False,
-        )
-        fig = plot_aper_sky(
-            self.get_aper(),
-            self.idl_coords_after_ta,
-            ax = axes[1, 0],
-            title='Before slew (Sky)',
-            show_legend = False,
-        )
-
-        fig = plot_aper_sky(
-            self.get_aper(),
-            self.idl_coords_after_slew,
-            ax = axes[1, 1],
-            title='After slew (Sky)',
-            show_legend = False,
-        )
         return fig
 
     def show_ui(self):
         return self.ui
 
-    def _compute_offsets(self, *args):
-        # first, update the values config dictionary
-        self._update_parameter_dict()
+
+    def clear_output(self):
+        self._output_offset.clear_output()
+        self._output_before.clear_output()
+        self._output_after.clear_output()
+
+    # some functions to define the output formatting with widget capturing
+    def _format_offsets(self, **args):
+        outputstr = "Special Requirement -> Offset values\n"
+        outputstr += "-"*(len(outputstr)-1) + "\n"
+        outputstr += f"Offset X [arcsec]: {self.offset_to_sci[0]:+0.4f}\nOffset Y [arcsec]: {self.offset_to_sci[1]:+0.4f}"
+        return outputstr
+    def _format_idl_before_slew(self):
+        outputstr = f"IDL positions of stars in TA exposure:\n"
+        outputstr += "-"*(len(outputstr)-1) + "\n"
+        outputstr += "\n".join(f"{k}\t{v[0]:>+10.4f}\t{v[1]:>+10.4f}" for k, v in self.idl_coords_after_ta.items())
+        return outputstr
+    def _format_idl_after_slew(self):
+        outputstr = f"IDL positions of stars in science exposure:\n"
+        outputstr += "-"*(len(outputstr)-1) + "\n"
+        outputstr += "\n".join(f"{k}\t{v[0]:>+10.4f}\t{v[1]:>+10.4f}" for k, v in self.idl_coords_after_slew.items())
+        return outputstr
+
+    def compute_positions(self, *args, update_params_from_widgets=True):
+        # first, update either the values config dictionary or the widgets
+        if update_params_from_widgets:
+            self._update_parameter_dict()
         acq_ra = self.parameter_values['acq_ra']
         acq_dec = self.parameter_values['acq_dec']
         sci_ra = self.parameter_values['sci_ra']
         sci_dec = self.parameter_values['sci_dec']
 
         acq_pos = {
-            'label': 'ACQ',
+            'label': self.parameter_values['acq_label'],
             'position': SkyCoord(
                 acq_ra, acq_dec,
                 frame='icrs', unit='deg',
             ),
         }
         sci_pos = {
-            'label': 'SCI',
+            'label': self.parameter_values['sci_label'],
             'position': SkyCoord(
                 sci_ra, sci_dec,
                 frame='icrs', unit='deg',
             )
         }
 
-        v3pa = self._PA_setter.value
-        self.aperture = Siaf(self.parameter_values['instr'])[self.parameter_values['sci_aper']]
+        v3pa = self.parameter_values['pa']
 
         other_stars = self._parse_other_stars()
         # any extra IDL slews after TA is complete
@@ -292,7 +513,7 @@ class ComputePositions():
             other_stars = other_stars,
         )
         self.idl_coords_after_ta = {i['label']: i['position'] for i in idl_coords}
-        self.offset_to_sci = -self.idl_coords_after_ta['SCI'] + slew_to_idl
+        self.offset_to_sci = -self.idl_coords_after_ta[self.parameter_values['sci_label']] + slew_to_idl
         self.idl_coords_after_slew = {
             k: v + self.offset_to_sci
             for k, v in self.idl_coords_after_ta.items()
@@ -300,25 +521,17 @@ class ComputePositions():
         # set the aperture attitude matrix to the SCI position
         create_attmat(sci_pos['position'], self.aperture, v3pa, set_matrix=True)
         # if ACQ and SCI stars are the same, remove the SCI star
-        if (acq_ra == sci_ra) and (acq_dec == sci_dec):
-            self.idl_coords_after_ta.pop("ACQ")
-            self.idl_coords_after_slew.pop("ACQ")
+        if self._SELF_TA == True:
+            self.idl_coords_after_ta.pop(self.parameter_values['acq_label'])
+            self.idl_coords_after_slew.pop(self.parameter_values['acq_label'])
 
-        self._output_offset.clear_output()
-        self._output_before.clear_output()
-        self._output_after.clear_output()
-        outputstr = "Special Requirement -> Offset values\n"
-        outputstr += "-"*(len(outputstr)-1) + "\n"
-        outputstr += f"Offset X [arcsec]: {self.offset_to_sci[0]:+0.4f}\nOffset Y [arcsec]: {self.offset_to_sci[1]:+0.4f}"
-        self._output_offset.append_stdout(outputstr)
-        outputstr = f"IDL positions of stars after TA:\n"
-        outputstr += "-"*(len(outputstr)-1) + "\n"
-        outputstr += "\n".join(f"{k}\t{v[0]:>+10.4f}\t{v[1]:>+10.4f}" for k, v in self.idl_coords_after_ta.items())
-        self._output_before.append_stdout(outputstr)
-        outputstr = f"IDL positions of stars after slew:\n"
-        outputstr += "-"*(len(outputstr)-1) + "\n"
-        outputstr += "\n".join(f"{k}\t{v[0]:>+10.4f}\t{v[1]:>+10.4f}" for k, v in self.idl_coords_after_slew.items())
-        self._output_after.append_stdout(outputstr)
+        self.clear_output()
+        with self._output_offset:
+            print(self._format_offsets())
+        with self._output_before:
+            print(self._format_idl_before_slew())
+        with self._output_after:
+            print(self._format_idl_after_slew())
 
 
 #------------------------------------------------------#
@@ -328,7 +541,7 @@ def compute_idl_after_ta(
     slew_from: dict,
     slew_to: dict,
     v3pa: float,
-    sci_aper : pysiaf.aperture.JwstAperture,
+    sci_aper : pysiaf.JwstAperture | pysiaf.HstAperture,
     other_stars : list = [],
 ) -> list[dict]:
     """
@@ -379,7 +592,7 @@ def compute_offsets(
         slew_from: dict,
         slew_to: dict,
         v3pa: float,
-        sci_aper : pysiaf.aperture.JwstAperture,
+        sci_aper : pysiaf.JwstAperture | pysiaf.HstAperture,
         other_stars : list = [],
         verbose : int = 1,
         return_offsets : bool = False,
@@ -429,8 +642,12 @@ def compute_offsets(
 
 
     # Offsets to science target
-    sep = star_positions[0]['position'].separation(star_positions[1]['position']).to(units.arcsec)
-    pa = star_positions[0]['position'].position_angle(star_positions[1]['position']).to(units.deg)
+    sep = star_positions[0]['position'].separation(
+        star_positions[1]['position']
+    ).to(units.arcsec)
+    pa = star_positions[0]['position'].position_angle(
+        star_positions[1]['position']
+    ).to(units.deg)
 
     idl_coords = sky_to_idl(star_positions,
                             sci_aper,
@@ -453,7 +670,7 @@ def compute_offsets(
 
 def create_attmat(
         position : SkyCoord,
-        aper : pysiaf.aperture.JwstAperture,
+        aper : pysiaf.JwstAperture | pysiaf.HstAperture,
         pa : float,
         idl_offset : tuple[float, float] = (0., 0.),
         set_matrix : bool = True,
@@ -466,7 +683,7 @@ def create_attmat(
     ----------
     position : SkyCoord
       skycoord position on the sky
-    aper : pysiaf.aperture.JwstAperture
+    aper : pysiaf.JwstAperture | pysiaf.HstAperture
       pySIAF-defined aperture object
     pa : float
       PA angle with respect to the V3 axis measured at the aperture reference
@@ -498,7 +715,7 @@ def create_attmat(
 
 def sky_to_idl(
         stars : list[dict],
-        aper : pysiaf.aperture.JwstAperture,
+        aper : pysiaf.JwstAperture | pysiaf.HstAperture, 
         pa : float,
         idl_offset : tuple[float, float] = (0., 0.)
 ) -> list[dict]:
@@ -533,109 +750,91 @@ def sky_to_idl(
     return idl_coords
 
 
-#--------------------------------------------#
-#----------------- Plotting -----------------#
-#--------------------------------------------#
-def plot_aper_idl(
-        aper : pysiaf.aperture.JwstAperture,
-        star_positions : dict[str, np.ndarray] = {},
-        offset : list | np.ndarray = [0., 0.],
-        ax = None,
-        title = '',
-        show_legend : bool = True,
-):
-    """Plot the scene on the detector when you're pointed at the science target"""
-    # plot 1 : POV of the detector
-    if ax is None:
-        fig, ax = plt.subplots(1, 1, layout='constrained')
-    else:
-        fig = ax.get_figure()
-    frame = 'idl' # options are: tel (telescope), det (detector), sci (aperture)
-    if title != '':
-        ax.set_title(title)
-    aper.plot(ax=ax, label=False, frame=frame, c='gray', mark_ref=True)
 
-    offset = np.array(offset)
+def list_available_modes():
+    """List the available mode-specific classes"""
+    from whippot import modes
+    mode_folder = Path(modes.__file__).parent
+    modes = sorted(mode_folder.glob("[!_]*py"))
+    print("Available modes:")
+    for mode in modes:
+        name = mode.stem
+        with open(mode, 'r') as f:
+            descr = f.readlines()[1].strip()
+        print(f"\t{ name } ({ descr })")
+    print("")
+    print("""Usage example:
+    from whippot.modes import [mode_name]
 
-    star_positions = star_positions.copy()
+    cp = [mode_name].ComputePositions()
+    cp.ui
 
-    if 'ACQ' in star_positions.keys():
-        acq_pos = star_positions.pop('ACQ')
-        ax.scatter(acq_pos[0] + offset[0], acq_pos[1] + offset[1],
-                   c='k',
-                   label=f"ACQ",
-                   marker='x',
-                   s=100)
-    if 'SCI' in star_positions.keys():
-        sci_pos = star_positions.pop("SCI")
-        ax.scatter(*(sci_pos+ offset),
-                   label=f"SCI",
-                   marker="*",
-                   c='k')
-    for star, position in star_positions.items():
-        ax.scatter(*(position + offset),
-                   # c='k',
-                   label=star,
-                   marker='.',
-                   s=50)
-    if show_legend:
-        ax.legend(loc=(1.05, 0.3))
-    ax.set_aspect("equal")
-    ax.grid(True, ls='--', c='grey', alpha=0.5)
-    return fig
+    OR
 
-def plot_aper_sky(
-        aper : pysiaf.aperture.JwstAperture,
-        star_positions : dict[str, np.ndarray] = {},
-        offset : list | np.ndarray = [0., 0.],
-        ax = None,
-        title = '',
-        show_legend : bool = True,
-):
-    """Plot the scene on the detector when you're pointed at the science target"""
-    # plot 1 : POV of the detector
-    if ax is None:
-        fig, ax = plt.subplots(1, 1, layout='constrained')
-    else:
-        fig = ax.get_figure()
-    frame = 'sky' # options are: tel (telescope), det (detector), sci (aperture)
-    if title != '':
-        ax.set_title(title)
-    aper.plot(ax=ax, label=False, frame=frame, c='gray', mark_ref=True)
-    ax.set_xlabel("RA [deg]")
-    ax.set_ylabel("Dec [deg]")
+    cp = [mode_name].ComputePositions(parameter_dict)
+    cp.plot_scene()
+    """)
+    print("The user can always use the generic `whippot_tools.ComputePositions()` interface for modes without a custom class.")
+    
+    return
 
-    offset = np.array(offset)
-    star_positions = star_positions.copy()
-    if 'ACQ' in star_positions.keys():
-        acq_pos = star_positions.pop('ACQ')
-        acq_pos = np.array(acq_pos) + np.array(offset)
-        acq_pos = aper.idl_to_sky(*acq_pos)
-        ax.scatter(*acq_pos,
-                   c='k',
-                   label=f"ACQ",
-                   marker='x',
-                   s=100)
-    if 'SCI' in star_positions.keys():
-        sci_pos = star_positions.pop("SCI")
-        sci_pos = np.array(sci_pos) + np.array(offset)
-        sci_pos = aper.idl_to_sky(*sci_pos)
-        ax.scatter(*sci_pos,
-                   label=f"SCI",
-                   marker="*",
-                   c='k')
-    for star, position in star_positions.items():
-        position = np.array(position) + np.array(offset)
-        position = aper.idl_to_sky(*position)
-        ax.scatter(*position, 
-                   # c='k',
-                   label=star,
-                   marker='.',
-                   s=50)
-    if show_legend:
-        ax.legend(loc=(1.05, 0.3))
-    ax.set_aspect("auto")
-    ax.grid(True, ls='--', c='grey', alpha=0.5)
-    ax.invert_xaxis()
-    return fig
+def initialize_from_file(
+        exposure_file : str | Path,
+        other_stars : dict[str | SkyCoord] = {},
+        **kwargs,
+) -> dict :
+    """
+    Populate an initialization dictionary from the fits file of an exposure.
+    This will set the orientation of the telescope and science target. If
+    other_stars is populated, it will propagate their positions to the
+    observing time (this can also be set separately or not at all). It will
+    also accept other ComputePositions arguments, though those can be set
+    separately as well.
 
+    Parameters
+    ----------
+    exposure_file : str | Path
+      The full path to a file from the JWST pipeline
+    other_stars : dict[str | SkyCoord] = {}
+      a dictionary of other sources in the sky. These coordinates will be
+      propagated to the midtime of the exposure given above; as such, they must
+      have proper motions and an epoch (ideally a distance, as well). See the
+      astropy documentation for SkyCoord.
+    **kwargs
+      any other keywords for Whippot that will not be set by a data file (i.e.
+      filter aperture names, showing diffraction spikes). See ComputePositions
+      documentation. Can be set separately.
+
+    Output
+    ------
+    initial_values : {}
+      a dictionary that can initialize a whippot instance
+
+    """
+    hdr0 = fits.getheader(exposure_file, 0)
+    hdr1 = fits.getheader(exposure_file, 1)
+
+    initial_values={
+        'instr': hdr0['INSTRUME'],
+        'sci_aper': hdr0['APERNAME'],
+        'pa': hdr1['ROLL_REF'],
+        'sci_label': 'Ref. pos.',
+        'sci_ra': hdr0['TARG_RA'], 'sci_dec': hdr0['TARG_DEC'],
+        'final_idl_x': hdr0['XOFFSET'],
+        'final_idl_y': hdr0['YOFFSET'],
+    }
+
+    # if other_stars are given, propagate their positions to the midpoint of the exposure
+    time_obs = Time(hdr0['EXPMID'], format='mjd')
+    # make a new dictionary so you don't change the other_stars values in-place
+    propagated_stars = ""
+    for label, pos in other_stars.items():
+        new_pos = pos.apply_space_motion(new_obstime=time_obs)
+        propagated_stars += f"{label}: ({pos.ra.deg}, {pos.dec.deg})\n"
+    initial_values['other_stars'] = propagated_stars
+
+    # any other keywords
+    for k, v in kwargs.items():
+        initial_values[k] = v
+
+    return initial_values
