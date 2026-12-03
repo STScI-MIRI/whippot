@@ -216,14 +216,14 @@ class ComputePositions():
             other_stars = stars
         return other_stars
 
-    def _make_widgets(self, initial_values={}, observatory='JWST'):
+    def _make_widgets(self, widget_values={}, observatory='JWST'):
         """
         Container method for making and initializing the widgets
         """
         instruments = instruments_jwst if observatory=='JWST' else instruments_hst
         self._instr_picker = widgets.Dropdown(
             options = instruments,
-            value = self._initial_values.get('instr', instruments[0]).upper(),
+            value = widget_values.get('instr', instruments[0]).upper(),
             description='Instrument'
         )
         # run update_apers when instr_picker changes
@@ -231,7 +231,7 @@ class ComputePositions():
         # set self.sci_apers
         self._sci_aper_picker = widgets.Dropdown(description='Aperture')
         self._filter_apertures_chkbx = widgets.Checkbox(
-            value = self._initial_values.get('filter_apertures', True),
+            value = widget_values.get('filter_apertures', True),
             description='Filter aperture list',
             disabled=False,
             indent=False
@@ -243,7 +243,7 @@ class ComputePositions():
 
 
         self._show_spikes_chkbx = widgets.Checkbox(
-            value = self._initial_values.get('show_diffraction_spikes', False),
+            value = widget_values.get('show_diffraction_spikes', False),
             # description='Show diffraction spikes',
             disabled=False,
             indent=False
@@ -255,7 +255,7 @@ class ComputePositions():
             names=['value'],
         )
         self._diff_spike_len_setter = widgets.FloatText(
-            value=self._initial_values.get("diff_spike_len", 4.),
+            value=widget_values.get("diff_spike_len", 4.),
             description='Spike length [arcsec]',
             style={'description_width': 'initial'}
         )
@@ -267,7 +267,7 @@ class ComputePositions():
 
         # Position Angle
         self._PA_setter = widgets.BoundedFloatText(
-            value=self._initial_values.get("pa", 0),
+            value=widget_values.get("pa", 0),
             min=0.,
             max=360.,
             step=0.1,
@@ -276,22 +276,22 @@ class ComputePositions():
         )
         self._slew_to_this_idl = self._make_final_idl_widget(
             "Slew to this IDL",
-            initial_x = self._initial_values.get("final_idl_x", 0.),
-            initial_y = self._initial_values.get("final_idl_y", 0.),
+            initial_x = widget_values.get("final_idl_x", 0.),
+            initial_y = widget_values.get("final_idl_y", 0.),
         )
         # star positions
         self._acq_pos_widget = self._make_starpos_widget(
             "ACQ target position",
-            initial_ra = self._initial_values.get("acq_ra", 0.),
-            initial_dec = self._initial_values.get("acq_dec", 0.),
+            initial_ra = widget_values.get("acq_ra", 0.),
+            initial_dec = widget_values.get("acq_dec", 0.),
         )
         self._sci_pos_widget = self._make_starpos_widget(
             "SCI target position",
-            initial_ra = self._initial_values.get("sci_ra", 0.),
-            initial_dec = self._initial_values.get("sci_dec", 0.)
+            initial_ra = widget_values.get("sci_ra", 0.),
+            initial_dec = widget_values.get("sci_dec", 0.)
         )
         self._other_stars_widget = widgets.Textarea(
-            value=self._initial_values.get("other_stars", '').strip(),
+            value=widget_values.get("other_stars", '').strip(),
             placeholder='label : (ra.deg, dec.deg)',
             description='Other stars: ',
             disabled=False,
