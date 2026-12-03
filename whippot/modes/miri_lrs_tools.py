@@ -27,7 +27,10 @@ class MiriLRS(whippot_tools.ComputePositions):
 
 
     def _apply_aperture_filter(self, aperture_list: list) -> list:
-        return ['MIRIM_SLIT','MIRIM_SLITLESSPRISM','MIRIM_FULL', 'MIRIM_ILLUM']
+        aperture_list = [i for i in aperture_list  if 'SLIT' in i]
+        aperture_list += ['MIRIM_TALRS', 'MIRIM_FULL', 'MIRIM_ILLUM']
+        # return ['MIRIM_SLIT','MIRIM_SLITLESSPRISM','MIRIM_FULL', 'MIRIM_ILLUM']
+        return sorted(aperture_list)
 
 
     # @property
