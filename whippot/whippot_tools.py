@@ -223,7 +223,7 @@ class ComputePositions():
         instruments = instruments_jwst if observatory=='JWST' else instruments_hst
         self._instr_picker = widgets.Dropdown(
             options = instruments,
-            value = widget_values.get('instr', instruments[0]).upper(),
+            value = self._initial_values.get('instr', instruments[0]).upper(),
             description='Instrument'
         )
         # run update_apers when instr_picker changes
@@ -231,7 +231,7 @@ class ComputePositions():
         # set self.sci_apers
         self._sci_aper_picker = widgets.Dropdown(description='Aperture')
         self._filter_apertures_chkbx = widgets.Checkbox(
-            value = widget_values.get('filter_apertures', True),
+            value = self._initial_values.get('filter_apertures', True),
             description='Filter aperture list',
             disabled=False,
             indent=False
@@ -243,7 +243,7 @@ class ComputePositions():
 
 
         self._show_spikes_chkbx = widgets.Checkbox(
-            value = widget_values.get('show_diffraction_spikes', False),
+            value = self._initial_values.get('show_diffraction_spikes', False),
             # description='Show diffraction spikes',
             disabled=False,
             indent=False
@@ -255,7 +255,7 @@ class ComputePositions():
             names=['value'],
         )
         self._diff_spike_len_setter = widgets.FloatText(
-            value=widget_values.get("diff_spike_len", 4.),
+            value=self._initial_values.get("diff_spike_len", 4.),
             description='Spike length [arcsec]',
             style={'description_width': 'initial'}
         )
@@ -267,7 +267,7 @@ class ComputePositions():
 
         # Position Angle
         self._PA_setter = widgets.BoundedFloatText(
-            value=widget_values.get("pa", 0),
+            value=self._initial_values.get("pa", 0),
             min=0.,
             max=360.,
             step=0.1,
@@ -276,22 +276,22 @@ class ComputePositions():
         )
         self._slew_to_this_idl = self._make_final_idl_widget(
             "Slew to this IDL",
-            initial_x = widget_values.get("final_idl_x", 0.),
-            initial_y = widget_values.get("final_idl_y", 0.),
+            initial_x = self._initial_values.get("final_idl_x", 0.),
+            initial_y = self._initial_values.get("final_idl_y", 0.),
         )
         # star positions
         self._acq_pos_widget = self._make_starpos_widget(
             "ACQ target position",
-            initial_ra = widget_values.get("acq_ra", 0.),
-            initial_dec = widget_values.get("acq_dec", 0.),
+            initial_ra = self._initial_values.get("acq_ra", 0.),
+            initial_dec = self._initial_values.get("acq_dec", 0.),
         )
         self._sci_pos_widget = self._make_starpos_widget(
             "SCI target position",
-            initial_ra = widget_values.get("sci_ra", 0.),
-            initial_dec = widget_values.get("sci_dec", 0.)
+            initial_ra = self._initial_values.get("sci_ra", 0.),
+            initial_dec = self._initial_values.get("sci_dec", 0.)
         )
         self._other_stars_widget = widgets.Textarea(
-            value=widget_values.get("other_stars", '').strip(),
+            value=self._initial_values.get("other_stars", '').strip(),
             placeholder='label : (ra.deg, dec.deg)',
             description='Other stars: ',
             disabled=False,
