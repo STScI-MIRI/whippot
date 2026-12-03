@@ -24,10 +24,11 @@ from whippot import list_of_masks as lom
 #------------------------------------------------------#
 
 # define user interface
-instruments = ['NIRCAM', 'NIRSPEC', 'NIRISS', 'MIRI', 'FGS', 'HST']
+instruments_jwst = ['NIRCAM', 'NIRSPEC', 'NIRISS', 'MIRI', 'FGS']
+instruments_hst = ['HST']
 
 class ComputePositions():
-    def __init__(self, initial_values : dict = {}) -> None:
+    def __init__(self, initial_values={}, observatory='JWST'):
         """
         Generate the Position and Offset Computation GUI.
         Can initialize from a dictionary containing the entries (e.g.):
@@ -47,7 +48,8 @@ class ComputePositions():
           'final_idl_y': 0.0,
         }
         """
-        self._initial_values = initial_values.copy()
+        self._initial_values = initial_values
+        self.observatory = observatory
         # if no acq star coordinates are given, copy the sci star
         self._initial_values['acq_ra'] = initial_values.get("acq_ra", initial_values.get("sci_ra", 0))
         self._initial_values['acq_dec'] = initial_values.get("acq_dec", initial_values.get("sci_dec", 0))
@@ -214,10 +216,11 @@ class ComputePositions():
             other_stars = stars
         return other_stars
 
-    def _make_widgets(self, widget_values={}):
+    def _make_widgets(self, initial_values={}, observatory='JWST'):
         """
         Container method for making and initializing the widgets
         """
+        instruments = instruments_jwst if observatory=='JWST' else instruments_hst
         self._instr_picker = widgets.Dropdown(
             options = instruments,
             value = widget_values.get('instr', instruments[0]).upper(),
@@ -318,8 +321,7 @@ class ComputePositions():
 
 
     def _make_ui(self):
-        """Create the ipywidgets layout with the UI"""
-        self._make_widgets(self.parameter_values)
+        self._make_widgets(self._initial_values, observatory=self.observatory)
         grid = widgets.GridspecLayout(
             n_rows=11, n_columns=3,
             style=dict(background='white')
